@@ -10,7 +10,10 @@
     "version": "1.0.0"
   },
   "tauri": {
-    "allowlist": { "all": false },
+    "allowlist": {
+      "all": false,
+      "shell": { "all": false, "open": true }
+    },
     "bundle": {
       "active": true,
       "targets": ["nsis"],
@@ -26,8 +29,8 @@
     "windows": [
       {
         "title": "Liquid Cursor",
-        "width": 1280,
-        "height": 800,
+        "width": 1100,
+        "height": 750,
         "resizable": true
       }
     ]
