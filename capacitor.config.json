@@ -1,0 +1,8 @@
+{
+  "appId": "com.liquid.cursor",
+  "appName": "Liquid Cursor",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}
