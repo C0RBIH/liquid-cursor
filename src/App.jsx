@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
-import Editor from '@monaco-editor/react';
+import React, { useState, useEffect } from 'react';
 import {
-  Plus, MessageSquare, Send, Settings,
-  Code2, Sparkles, Menu, Upload
+  Plus, MessageSquare, Sparkles, Menu, ExternalLink, Trash2, X
 } from 'lucide-react';
+
+const ARENA = 'https://arena.ai';
 
 const load = (key, fallback) => {
   try {
@@ -14,319 +14,297 @@ const load = (key, fallback) => {
   }
 };
 
+// Открывает ссылку в обычном браузере (ПК и телефон)
+const openUrl = async (url) => {
+  try {
+    if (window.__TAURI_IPC__) {
+      const { open } = await import('@tauri-apps/api/shell');
+      await open(url);
+      return;
+    }
+    if (window.Capacitor?.isNativePlatform?.()) {
+      const { Browser } = await import('@capacitor/browser');
+      await Browser.open({ url });
+      return;
+    }
+  } catch (e) {
+    console.error(e);
+  }
+  window.open(url, '_blank');
+};
+
+const normalizeUrl = (u) => {
+  const s = (u || '').trim();
+  if (!s) return '';
+  return /^https?:\/\//i.test(s) ? s : 'https://' + s;
+};
+
 export default function App() {
   const [folders, setFolders] = useState(() => load('lc_folders', [
     { id: 'work', name: '💼 Работа' },
     { id: 'fun', name: '🎉 Веселье' },
     { id: 'code', name: '💻 Код' }
   ]));
-  const [chats, setChats] = useState(() => load('lc_chats', [
-    { id: '1', folderId: 'work', title: 'MSC клиент', messages: [] },
-    { id: '2', folderId: 'fun', title: 'Идеи для отпуска', messages: [] }
-  ]));
+  const [chats, setChats] = useState(() => load('lc_arena_chats', []));
   const [activeFolder, setActiveFolder] = useState('work');
-  const [activeChatId, setActiveChatId] = useState('1');
+  const [selectedId, setSelectedId] = useState(null);
+  const [menuOpen, setMenuOpen] = useState(false);
 
-  const [inputMessage, setInputMessage] = useState('');
-  const [code, setCode] = useState('// Напиши код или попроси ИИ помочь...\nconsole.log("Hello, Liquid Glass!");');
-  const [apiKey, setApiKey] = useState(localStorage.getItem('ai_key') || '');
-  const [showSettings, setShowSettings] = useState(false);
-  const [isMobileMenu, setIsMobileMenu] = useState(false);
-  const [activeTabMobile, setActiveTabMobile] = useState('chat');
-  const [loading, setLoading] = useState(false);
-
-  // Своё окошко ввода вместо prompt()
-  const [dialog, setDialog] = useState(null);
-  const [dialogValue, setDialogValue] = useState('');
-
-  const activeChat = chats.find(c => c.id === activeChatId) || chats[0];
-  const chatEndRef = useRef(null);
+  const [modal, setModal] = useState(null); // 'folder' | 'chat' | null
+  const [fTitle, setFTitle] = useState('');
+  const [fUrl, setFUrl] = useState('');
 
   useEffect(() => { localStorage.setItem('lc_folders', JSON.stringify(folders)); }, [folders]);
-  useEffect(() => { localStorage.setItem('lc_chats', JSON.stringify(chats)); }, [chats]);
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeChat?.messages, loading]);
+  useEffect(() => { localStorage.setItem('lc_arena_chats', JSON.stringify(chats)); }, [chats]);
 
-  const openDialog = (title, placeholder, onOk, multiline = false) => {
-    setDialogValue('');
-    setDialog({ title, placeholder, onOk, multiline });
-  };
-  const confirmDialog = () => {
-    const v = dialogValue.trim();
-    if (v && dialog) dialog.onOk(v);
-    setDialog(null);
+  const currentFolderId = folders.find(f => f.id === activeFolder)?.id ?? folders[0]?.id;
+  const folderChats = chats.filter(c => c.folderId === currentFolderId);
+  const selected = chats.find(c => c.id === selectedId) || null;
+
+  const openModal = (type) => {
+    setFTitle('');
+    setFUrl('');
+    setModal(type);
   };
 
-  const handleCreateFolder = () => {
-    openDialog('Название папки', '📁 Проекты', (name) => {
-      const f = { id: Date.now().toString(), name };
+  const submitModal = () => {
+    const title = fTitle.trim();
+    if (!title) return;
+    if (modal === 'folder') {
+      const f = { id: Date.now().toString(), name: title };
       setFolders(prev => [...prev, f]);
       setActiveFolder(f.id);
-    });
-  };
-
-  const handleCreateChat = () => {
-    openDialog('Название чата', 'Новый чат', (title) => {
-      const c = { id: Date.now().toString(), folderId: activeFolder, title, messages: [] };
-      setChats(prev => [...prev, c]);
-      setActiveChatId(c.id);
-    });
-  };
-
-  const handleImportChat = () => {
-    openDialog('Вставьте текст переписки из браузера', 'Вставьте сюда текст...', (raw) => {
+    } else if (modal === 'chat') {
       const c = {
         id: Date.now().toString(),
-        folderId: activeFolder,
-        title: 'Импортированный чат',
-        messages: [{ role: 'assistant', text: raw }]
+        folderId: currentFolderId,
+        title,
+        url: normalizeUrl(fUrl) || ARENA,
+        notes: ''
       };
       setChats(prev => [...prev, c]);
-      setActiveChatId(c.id);
-    }, true);
+      setSelectedId(c.id);
+    }
+    setModal(null);
   };
 
-  const updateMessages = (chatId, messages) => {
-    setChats(prev => prev.map(c => c.id === chatId ? { ...c, messages } : c));
+  const updateChat = (id, patch) => {
+    setChats(prev => prev.map(c => c.id === id ? { ...c, ...patch } : c));
   };
 
-  const sendMessage = async () => {
-    const text = inputMessage.trim();
-    if (!text || loading || !activeChat) return;
+  const deleteChat = (id) => {
+    setChats(prev => prev.filter(c => c.id !== id));
+    setSelectedId(null);
+  };
 
-    const chatId = activeChat.id;
-    const history = [...(activeChat.messages || []), { role: 'user', text }];
-    updateMessages(chatId, history);
-    setInputMessage('');
-
-    if (!apiKey) {
-      updateMessages(chatId, [...history, {
-        role: 'assistant',
-        text: '⚠️ Укажите API-ключ в настройках (кнопка ⚙️ слева вверху), чтобы подключить живой ИИ.'
-      }]);
-      return;
-    }
-
-    setLoading(true);
-    try {
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model: 'gpt-4o-mini',
-          messages: [
-            { role: 'system', content: 'Ты ИИ-помощник разработчика. Отвечай кратко, понятно и по делу.' },
-            ...history.map(m => ({ role: m.role, content: m.text }))
-          ]
-        })
-      });
-      const data = await res.json();
-      const reply = data.choices?.[0]?.message?.content
-        || ('Ошибка: ' + (data.error?.message || 'нет ответа от сервера'));
-      updateMessages(chatId, [...history, { role: 'assistant', text: reply }]);
-    } catch (e) {
-      updateMessages(chatId, [...history, { role: 'assistant', text: 'Ошибка сети: ' + e.message }]);
-    }
-    setLoading(false);
+  const deleteFolder = (id) => {
+    if (chats.some(c => c.folderId === id)) return;
+    setFolders(prev => prev.filter(f => f.id !== id));
   };
 
   return (
-    <div className="relative flex h-screen w-screen overflow-hidden bg-[#0a0a0f] font-sans antialiased">
-      {/* Цветные блики на фоне */}
+    <div className="relative flex h-screen w-screen overflow-hidden bg-[#0a0a0f] font-sans antialiased text-white">
+      {/* Фоновые блики */}
       <div className="absolute -top-32 -left-32 h-96 w-96 rounded-full bg-purple-600/20 blur-[130px] pointer-events-none" />
       <div className="absolute top-1/2 -right-32 h-96 w-96 rounded-full bg-blue-600/20 blur-[140px] pointer-events-none" />
       <div className="absolute -bottom-32 left-1/3 h-96 w-96 rounded-full bg-emerald-600/15 blur-[130px] pointer-events-none" />
 
       {/* ЛЕВАЯ ПАНЕЛЬ */}
-      <div className={`fixed inset-y-0 left-0 z-40 w-72 liquid-glass transition-transform duration-300 md:static md:translate-x-0 ${isMobileMenu ? 'translate-x-0' : '-translate-x-full'}`}>
+      <div className={`fixed inset-y-0 left-0 z-40 w-80 liquid-glass transition-transform duration-300 md:static md:translate-x-0 ${menuOpen ? 'translate-x-0' : '-translate-x-full'}`}>
         <div className="flex flex-col h-full p-4">
-          <div className="flex items-center justify-between mb-6">
+          <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-indigo-400" />
               <span className="font-semibold tracking-wide text-white/90">Liquid Cursor</span>
             </div>
-            <button onClick={() => setShowSettings(true)} className="p-1.5 rounded-lg hover:bg-white/10 text-white/70">
-              <Settings className="h-4 w-4" />
+            <button onClick={() => setMenuOpen(false)} className="md:hidden p-1.5 text-white/70">
+              <X className="h-4 w-4" />
             </button>
           </div>
 
+          <button
+            onClick={() => openUrl(ARENA)}
+            className="flex items-center justify-center gap-2 w-full py-2.5 mb-5 rounded-xl bg-indigo-600/70 hover:bg-indigo-600 text-xs font-semibold border border-indigo-400/30"
+          >
+            <ExternalLink className="h-3.5 w-3.5" /> Открыть Arena
+          </button>
+
+          {/* Папки */}
           <div className="flex items-center justify-between text-xs font-semibold text-white/40 uppercase mb-2 px-1">
             <span>Папки</span>
-            <button onClick={handleCreateFolder} title="Новая папка" className="hover:text-white p-1">
+            <button onClick={() => openModal('folder')} title="Новая папка" className="hover:text-white p-1">
               <Plus className="h-3.5 w-3.5" />
             </button>
           </div>
-          <div className="flex gap-1 overflow-x-auto pb-2 mb-4">
+          <div className="flex flex-wrap gap-1.5 mb-5">
             {folders.map(f => (
               <button
                 key={f.id}
                 onClick={() => setActiveFolder(f.id)}
-                className={`px-3 py-1.5 text-xs rounded-xl whitespace-nowrap transition-all border ${activeFolder === f.id ? 'bg-white/15 border-white/20 text-white' : 'bg-white/5 border-transparent text-white/60 hover:bg-white/10'}`}
+                className={`px-3 py-1.5 text-xs rounded-xl whitespace-nowrap transition-all border ${currentFolderId === f.id ? 'bg-white/15 border-white/20 text-white' : 'bg-white/5 border-transparent text-white/60 hover:bg-white/10'}`}
               >
                 {f.name}
+                <span className="ml-1.5 text-white/40">{chats.filter(c => c.folderId === f.id).length}</span>
               </button>
             ))}
           </div>
 
+          {/* Чаты */}
           <div className="flex items-center justify-between text-xs font-semibold text-white/40 uppercase mb-2 px-1">
             <span>Чаты</span>
-            <div className="flex gap-1">
-              <button onClick={handleImportChat} title="Импорт из браузера" className="hover:text-white p-1">
-                <Upload className="h-3.5 w-3.5" />
-              </button>
-              <button onClick={handleCreateChat} title="Новый чат" className="hover:text-white p-1">
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </div>
+            <button onClick={() => openModal('chat')} title="Добавить чат" className="hover:text-white p-1">
+              <Plus className="h-3.5 w-3.5" />
+            </button>
           </div>
           <div className="flex-1 overflow-y-auto space-y-1 pr-1">
-            {chats.filter(c => c.folderId === activeFolder).map(chat => (
+            {folderChats.length === 0 && (
+              <div className="text-xs text-white/30 px-2 py-4">
+                В этой папке пока пусто. Нажмите «+» и добавьте чат.
+              </div>
+            )}
+            {folderChats.map(chat => (
               <button
                 key={chat.id}
-                onClick={() => { setActiveChatId(chat.id); setIsMobileMenu(false); }}
-                className={`w-full flex items-center gap-2 px-3 py-2 text-sm rounded-xl text-left transition-all border ${activeChatId === chat.id ? 'liquid-glass-glow text-white border-white/20 font-medium' : 'border-transparent text-white/60 hover:bg-white/5'}`}
+                onClick={() => { setSelectedId(chat.id); setMenuOpen(false); }}
+                className={`w-full flex items-center gap-2 px-3 py-2 text-sm rounded-xl text-left transition-all border ${selectedId === chat.id ? 'liquid-glass-glow text-white border-white/20 font-medium' : 'border-transparent text-white/60 hover:bg-white/5'}`}
               >
                 <MessageSquare className="h-4 w-4 shrink-0 text-indigo-400/80" />
                 <span className="truncate">{chat.title}</span>
               </button>
             ))}
           </div>
+
+          {/* Удаление пустой папки */}
+          {currentFolderId && folders.length > 1 && !chats.some(c => c.folderId === currentFolderId) && (
+            <button
+              onClick={() => deleteFolder(currentFolderId)}
+              className="mt-3 text-xs text-white/40 hover:text-red-400 text-left px-1"
+            >
+              🗑 Удалить пустую папку
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Затемнение за меню на телефоне */}
-      {isMobileMenu && (
-        <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setIsMobileMenu(false)} />
-      )}
+      {menuOpen && <div className="fixed inset-0 z-30 bg-black/50 md:hidden" onClick={() => setMenuOpen(false)} />}
 
-      {/* ЦЕНТР */}
+      {/* ОСНОВНАЯ ЧАСТЬ */}
       <div className="flex-1 flex flex-col h-full overflow-hidden relative z-10">
-        <div className="flex md:hidden items-center justify-between p-3 liquid-glass">
-          <button onClick={() => setIsMobileMenu(true)} className="p-2 text-white/80">
+        <div className="flex md:hidden items-center p-3 liquid-glass">
+          <button onClick={() => setMenuOpen(true)} className="p-2 text-white/80">
             <Menu className="h-5 w-5" />
           </button>
-          <div className="flex gap-2">
-            <button onClick={() => setActiveTabMobile('editor')} className={`px-3 py-1 text-xs rounded-lg ${activeTabMobile === 'editor' ? 'bg-white/20 text-white' : 'text-white/50'}`}>Код</button>
-            <button onClick={() => setActiveTabMobile('chat')} className={`px-3 py-1 text-xs rounded-lg ${activeTabMobile === 'chat' ? 'bg-white/20 text-white' : 'text-white/50'}`}>ИИ Чат</button>
-          </div>
+          <span className="ml-2 text-sm text-white/70">Liquid Cursor</span>
         </div>
 
-        <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden">
-          {/* Редактор */}
-          <div className={`flex-1 min-h-0 flex-col border-r border-white/10 ${activeTabMobile === 'editor' ? 'flex' : 'hidden md:flex'}`}>
-            <div className="flex items-center gap-2 px-4 py-2.5 liquid-glass text-xs text-white/60">
-              <Code2 className="h-3.5 w-3.5 text-blue-400" />
-              <span>Workspace / index.js</span>
+        <div className="flex-1 overflow-y-auto p-4 md:p-10">
+          {!selected ? (
+            <div className="h-full flex flex-col items-center justify-center text-center">
+              <Sparkles className="h-10 w-10 text-indigo-400/70 mb-4" />
+              <h2 className="text-xl font-semibold text-white/90 mb-2">Ваши чаты Arena по папкам</h2>
+              <p className="text-sm text-white/50 max-w-md mb-6">
+                Откройте чат в Arena, скопируйте ссылку из адресной строки браузера
+                и добавьте её сюда кнопкой «+» в нужной папке.
+              </p>
+              <button
+                onClick={() => openUrl(ARENA)}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold"
+              >
+                <ExternalLink className="h-4 w-4" /> Открыть Arena
+              </button>
             </div>
-            <div className="flex-1 min-h-0">
-              <Editor
-                height="100%"
-                theme="vs-dark"
-                defaultLanguage="javascript"
-                value={code}
-                onChange={v => setCode(v || '')}
-                options={{ minimap: { enabled: false }, fontSize: 13 }}
-              />
-            </div>
-          </div>
-
-          {/* ИИ-чат */}
-          <div className={`w-full md:w-96 flex-1 md:flex-none min-h-0 flex-col liquid-glass ${activeTabMobile === 'chat' ? 'flex' : 'hidden md:flex'}`}>
-            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
-              <span className="text-xs font-semibold tracking-wider text-white/80 uppercase truncate">
-                {activeChat?.title || 'AI Assistant'}
-              </span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Online</span>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {(!activeChat?.messages || activeChat.messages.length === 0) && (
-                <div className="text-center text-xs text-white/40 mt-10">
-                  Задайте вопрос ИИ или вставьте код для анализа.
-                </div>
-              )}
-              {activeChat?.messages?.map((m, idx) => (
-                <div key={idx} className={`flex flex-col ${m.role === 'user' ? 'items-end' : 'items-start'}`}>
-                  <div className={`max-w-[90%] rounded-2xl p-3 text-xs leading-relaxed whitespace-pre-wrap break-words ${m.role === 'user' ? 'bg-indigo-600/60 text-white border border-indigo-400/30' : 'liquid-glass-glow text-white/90'}`}>
-                    {m.text}
-                  </div>
-                </div>
-              ))}
-              {loading && <div className="text-xs text-white/40">ИИ печатает...</div>}
-              <div ref={chatEndRef} />
-            </div>
-
-            <div className="p-3 border-t border-white/10">
-              <div className="relative flex items-center">
+          ) : (
+            <div className="max-w-2xl mx-auto liquid-glass rounded-2xl p-6 space-y-4">
+              <div>
+                <label className="text-xs text-white/40 uppercase">Название</label>
                 <input
-                  type="text"
-                  placeholder="Спроси ИИ о чём угодно..."
-                  value={inputMessage}
-                  onChange={e => setInputMessage(e.target.value)}
-                  onKeyDown={e => e.key === 'Enter' && sendMessage()}
-                  className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2.5 pr-10 text-xs text-white placeholder-white/30 focus:outline-none focus:border-indigo-500/50"
+                  value={selected.title}
+                  onChange={e => updateChat(selected.id, { title: e.target.value })}
+                  className="w-full mt-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
                 />
-                <button onClick={sendMessage} className="absolute right-1.5 p-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/40 text-indigo-300">
-                  <Send className="h-3.5 w-3.5" />
+              </div>
+
+              <div>
+                <label className="text-xs text-white/40 uppercase">Ссылка на чат</label>
+                <input
+                  value={selected.url}
+                  onChange={e => updateChat(selected.id, { url: e.target.value })}
+                  onBlur={e => updateChat(selected.id, { url: normalizeUrl(e.target.value) || ARENA })}
+                  className="w-full mt-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs text-white/40 uppercase">Папка</label>
+                <select
+                  value={selected.folderId}
+                  onChange={e => { updateChat(selected.id, { folderId: e.target.value }); setActiveFolder(e.target.value); }}
+                  className="w-full mt-1 bg-neutral-900 border border-white/10 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+                >
+                  {folders.map(f => <option key={f.id} value={f.id}>{f.name}</option>)}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-xs text-white/40 uppercase">Заметки</label>
+                <textarea
+                  rows={6}
+                  value={selected.notes}
+                  onChange={e => updateChat(selected.id, { notes: e.target.value })}
+                  placeholder="О чём этот чат, что важного решили..."
+                  className="w-full mt-1 bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  onClick={() => openUrl(selected.url)}
+                  className="flex-1 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-sm font-semibold"
+                >
+                  <ExternalLink className="h-4 w-4" /> Открыть чат
+                </button>
+                <button
+                  onClick={() => deleteChat(selected.id)}
+                  className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-red-500/30 text-white/70"
+                  title="Удалить"
+                >
+                  <Trash2 className="h-4 w-4" />
                 </button>
               </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
 
-      {/* Окно настроек */}
-      {showSettings && (
+      {/* Окно создания папки / добавления чата */}
+      {modal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4">
           <div className="liquid-glass p-6 rounded-2xl w-full max-w-sm">
-            <h3 className="text-sm font-semibold mb-3">Настройки: API-ключ</h3>
-            <p className="text-xs text-white/60 mb-3">Введите ключ OpenAI (sk-...) для реальных ответов ИИ:</p>
+            <h3 className="text-sm font-semibold mb-3">
+              {modal === 'folder' ? 'Новая папка' : 'Добавить чат Arena'}
+            </h3>
             <input
-              type="password"
-              placeholder="sk-..."
-              value={apiKey}
-              onChange={e => { setApiKey(e.target.value); localStorage.setItem('ai_key', e.target.value); }}
-              className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs mb-4 focus:outline-none focus:border-indigo-500"
+              autoFocus
+              type="text"
+              placeholder={modal === 'folder' ? '📁 Название папки' : 'Название чата'}
+              value={fTitle}
+              onChange={e => setFTitle(e.target.value)}
+              onKeyDown={e => e.key === 'Enter' && modal === 'folder' && submitModal()}
+              className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm mb-3 focus:outline-none focus:border-indigo-500"
             />
-            <button onClick={() => setShowSettings(false)} className="w-full py-2 rounded-xl bg-indigo-600 text-xs font-semibold hover:bg-indigo-500">
-              Сохранить и закрыть
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Окно ввода (создание папки/чата/импорт) */}
-      {dialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4">
-          <div className="liquid-glass p-6 rounded-2xl w-full max-w-sm">
-            <h3 className="text-sm font-semibold mb-3">{dialog.title}</h3>
-            {dialog.multiline ? (
-              <textarea
-                autoFocus
-                rows={8}
-                placeholder={dialog.placeholder}
-                value={dialogValue}
-                onChange={e => setDialogValue(e.target.value)}
-                className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs mb-4 focus:outline-none focus:border-indigo-500"
-              />
-            ) : (
+            {modal === 'chat' && (
               <input
-                autoFocus
                 type="text"
-                placeholder={dialog.placeholder}
-                value={dialogValue}
-                onChange={e => setDialogValue(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && confirmDialog()}
-                className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-xs mb-4 focus:outline-none focus:border-indigo-500"
+                placeholder="Ссылка на чат (https://arena.ai/...)"
+                value={fUrl}
+                onChange={e => setFUrl(e.target.value)}
+                onKeyDown={e => e.key === 'Enter' && submitModal()}
+                className="w-full bg-white/5 border border-white/10 rounded-xl px-3 py-2 text-sm mb-3 focus:outline-none focus:border-indigo-500"
               />
             )}
-            <div className="flex gap-2">
-              <button onClick={() => setDialog(null)} className="flex-1 py-2 rounded-xl bg-white/10 text-xs hover:bg-white/20">Отмена</button>
-              <button onClick={confirmDialog} className="flex-1 py-2 rounded-xl bg-indigo-600 text-xs font-semibold hover:bg-indigo-500">OK</button>
+            <div className="flex gap-2 mt-1">
+              <button onClick={() => setModal(null)} className="flex-1 py-2 rounded-xl bg-white/10 text-xs hover:bg-white/20">Отмена</button>
+              <button onClick={submitModal} className="flex-1 py-2 rounded-xl bg-indigo-600 text-xs font-semibold hover:bg-indigo-500">Добавить</button>
             </div>
           </div>
         </div>
